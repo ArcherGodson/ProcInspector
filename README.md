@@ -1,0 +1,76 @@
+# ProcInspector — Process Inspector
+
+A high-performance, native macOS system monitor and deep process inspector inspired by
+Windows Process Explorer. Written in Swift + C/ObjC, zero third-party dependencies,
+targeting **Apple Silicon (arm64)** and **macOS 14.0+**.
+
+## Features
+
+- **Live telemetry** for every process, sampled by a dedicated `TelemetryEngine` actor
+  (0.5s / 1s / 2s / 5s / paused): CPU (user/system split), physical footprint, RSS,
+  virtual size, page faults, disk I/O, GPU utilization + VRAM (IOKit `IOAccelerator`),
+  network I/O (per-process via `NStatManager` with socket-count fallback), idle wakeups
+  and context switches. 120-sample ring-buffer history per PID.
+- **Process table** with hierarchical tree view (collapsible) or flat mode, instant
+  search filter, new/terminated process highlighting, system-process tinting.
+- **Sortable by any column** — click any header to sort (asc/desc with arrow indicator).
+  In tree mode, metric columns sort by the **aggregated subtree total** (process + all
+  descendants), so the biggest memory/CPU consumer tree floats to the top.
+- **Customizable columns** — show/hide any of 19 columns via the *Columns* menu;
+  reorder columns by **dragging headers**. Layout persists in `UserDefaults`.
+- **Inline sparklines** rendered with SwiftUI `Canvas` for CPU (user/kernel stacked),
+  memory, disk, GPU and network — smooth at 500+ processes.
+- **Context menu**: SIGKILL / SIGTERM / SIGSTOP / SIGCONT, kill process tree, renice,
+  reveal in Finder, copy PID/path.
+- **Process Inspector Card** — non-modal per-process window (multiple can be open) with
+  6 tabs: live performance histograms, open file descriptors & sockets (TCP/UDP
+  endpoints and state), loaded dylibs & memory regions, Mach threads, environment /
+  argv / code-signing details (entitlements XML), and strings extraction.
+- **Global handle/dylib search** (`Cmd+F`) — find which processes hold a file, port or
+  library.
+- **Privilege escalation** — "Relaunch as Root" via `osascript` admin privileges,
+  `[ROOT]` badge when elevated. SIP-protected processes degrade gracefully to
+  `<Protected by SIP>` / `<Access Denied - Run as Root>` instead of crashing.
+- **System header strip** — global CPU/memory/disk/network/GPU sparklines and counters.
+
+## Architecture
+
+Pure SwiftPM package, three targets, no external dependencies:
+
+| Target | Language | Role |
+|---|---|---|
+| `CProcInspector` | C / ObjC | Thin wrappers over `libproc`, `sysctl`, `mach`, `IOKit`, `Security`, `NStatManager` |
+| `ProcInspectorCore` | Swift | Telemetry engine actor, ring buffers, process tree, deep inspector, signing |
+| `ProcInspectorApp` | SwiftUI | AppKit-driven GUI (`NSApplication` lifecycle in `main.swift`) |
+
+- Process enumeration & metrics: `proc_pidinfo` (`PROC_PIDTBSDINFO`, `PROC_PIDTASKINFO`,
+  `PROC_PID_RUSAGE` V4), `proc_pid_rusage`, `proc_pidinfo(PROC_PIDLISTFDS/FDSOCKETINFO/
+  FDVNODEPATHINFO/REGIONPATHINFO/LISTTHREADS)`, `KERN_PROCARGS2`, `task_for_pid` +
+  `mach_vm_read`/`mach_vm_region`, `task_threads`/`thread_info`.
+- GPU stats via IOKit `IOAccelerator` registry; network via `NetworkStatistics.framework`
+  (`NStatManager` through the ObjC runtime) with per-socket fallback.
+- Code signing via `SecStaticCode` / `SecCodeCopySigningInformation`
+  (Apple / Signed / Ad-hoc / Unsigned + entitlements).
+
+## Build & Run
+
+```sh
+make build     # swift build
+make run       # swift run ProcInspectorApp
+make test      # swift test
+```
+
+> **Note:** the `Makefile` passes `-external-plugin-path` flags pointing at the Xcode
+> toolchain's macro plugins. This is required on machines with **Command Line Tools
+> only** (Xcode license not accepted), where SwiftPM does not auto-register
+> `SwiftUIMacros`/`TestingMacros`. On a machine with a working Xcode install,
+> plain `swift build && swift test` works without the flags.
+
+Requirements: macOS 14.0+, arm64. Root access is optional but recommended for full
+visibility into system processes.
+
+## Tests
+
+`Tests/ProcInspectorCoreTests` (swift-testing): ring-buffer semantics, process
+enumeration, `KERN_PROCARGS2` parsing, code-signing verification against `/bin/ls`,
+telemetry sampling, process-tree building and subtree-total aggregation.

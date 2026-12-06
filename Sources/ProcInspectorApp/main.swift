@@ -16,6 +16,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setupMainMenu()
         showMainWindow()
+        maybeSnapshot()
+    }
+
+    /// Dev utility: PROCINSPECTOR_SNAPSHOT=/path/out.png renders the main
+    /// window to PNG after telemetry warms up, then quits. Headless-safe —
+    /// does not require screen-recording permission.
+    private func maybeSnapshot() {
+        guard let path = ProcessInfo.processInfo.environment["PROCINSPECTOR_SNAPSHOT"],
+              !path.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let view = self?.mainWindow?.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+            }
+            NSApp.terminate(nil)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

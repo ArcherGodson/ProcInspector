@@ -4,6 +4,8 @@ A high-performance, native macOS system monitor and deep process inspector inspi
 Windows Process Explorer. Written in Swift + C/ObjC, zero third-party dependencies,
 targeting **Apple Silicon (arm64)** and **macOS 14.0+**.
 
+![ProcInspector screenshot](docs/screenshot.png)
+
 ## Features
 
 - **Live telemetry** for every process, sampled by a dedicated `TelemetryEngine` actor
@@ -58,6 +60,12 @@ Pure SwiftPM package, three targets, no external dependencies:
 make build     # swift build
 make run       # swift run ProcInspectorApp
 make test      # swift test
+```
+
+To regenerate `docs/screenshot.png` without screen-recording permission:
+
+```sh
+PROCINSPECTOR_SNAPSHOT=docs/screenshot.png .build/out/Products/Debug/ProcInspectorApp
 ```
 
 > **Note:** the `Makefile` passes `-external-plugin-path` flags pointing at the Xcode

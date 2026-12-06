@@ -57,10 +57,21 @@ Pure SwiftPM package, three targets, no external dependencies:
 ## Build & Run
 
 ```sh
-make build     # swift build
+make build     # swift build (debug)
 make run       # swift run ProcInspectorApp
 make test      # swift test
+make app       # release build + dist/ProcInspector.app bundle
 ```
+
+`make app` produces `dist/ProcInspector.app` — a self-contained, ad-hoc signed
+`.app` bundle that runs by double-clicking or `open dist/ProcInspector.app`.
+No Xcode, SwiftPM or Command Line Tools needed on the target machine: the
+binary links only against `/usr/lib/swift` (the OS Swift runtime) and system
+frameworks. To share it, zip the `.app` (`ditto -c -k --sequesterRsrc
+ProcInspector.app ProcInspector.zip`) or copy the folder.
+
+The plain release binary is also usable standalone:
+`.build/out/Products/Release/ProcInspectorApp`.
 
 To regenerate `docs/screenshot.png` without screen-recording permission:
 

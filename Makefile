@@ -9,10 +9,13 @@ XCLIB := /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/De
 PLUG  := $(XCLIB)/usr/lib/swift/host/plugins
 TESTPLUG := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 SRV   := /Library/Developer/CommandLineTools/usr/bin/swift-plugin-server
-SWIFTC_FLAGS := -Xswiftc -external-plugin-path -Xswiftc "$(PLUG)#$(SRV)" \
-                -Xswiftc -external-plugin-path -Xswiftc "$(TESTPLUG)#$(SRV)"
+SWIFTC_FLAGS := -Xswiftc -external-plugin-path -Xswiftc "$(PLUG)\#$(SRV)" -Xswiftc -external-plugin-path -Xswiftc "$(TESTPLUG)\#$(SRV)"
 
-.PHONY: build run test clean
+APP    := ProcInspector
+BINDIR := .build/out/Products
+APP_BUNDLE := dist/$(APP).app
+
+.PHONY: build run test app bundle clean
 
 build:
 	swift build $(SWIFTC_FLAGS)
@@ -23,5 +26,19 @@ run:
 test:
 	swift test $(SWIFTC_FLAGS)
 
+## Release build + .app bundle in dist/ — runnable without Xcode/SwiftPM.
+## The binary links only against /usr/lib/swift (OS runtime), so the bundle
+## is self-contained; ad-hoc signature keeps Gatekeeper happy locally.
+app bundle:
+	swift build -c release $(SWIFTC_FLAGS)
+	@rm -rf "$(APP_BUNDLE)"
+	@mkdir -p "$(APP_BUNDLE)/Contents/MacOS" "$(APP_BUNDLE)/Contents/Resources"
+	@cp "$(BINDIR)/Release/ProcInspectorApp" "$(APP_BUNDLE)/Contents/MacOS/$(APP)"
+	@cp Resources/Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
+	@cp docs/screenshot.png "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
+	@codesign --force --deep --sign - "$(APP_BUNDLE)"
+	@echo "Built $(APP_BUNDLE) — double-click to run, or: open $(APP_BUNDLE)"
+
 clean:
 	swift package clean
+	rm -rf dist

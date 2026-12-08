@@ -41,6 +41,7 @@ public actor TelemetryEngine {
     private var prevNet: [pid_t: (rx: UInt64, tx: UInt64)] = [:]
     private var prevWakeups: [pid_t: UInt64] = [:]
     private var prevCsw: [pid_t: UInt64] = [:]
+    private var prevEnergy: [pid_t: UInt64] = [:]
     private var prevNetCounters: [pid_t: (rx: UInt64, tx: UInt64)] = [:]
     private var prevNetTime: Date?
     private var lastNetRates: [pid_t: (rx: Double, tx: Double)] = [:]
@@ -195,6 +196,7 @@ public actor TelemetryEngine {
         // Global disk delta = sum of per-process deltas
         var sumDiskRead = 0.0, sumDiskWrite = 0.0
         var sumNetRx = 0.0, sumNetTx = 0.0
+        var sumPowerW = 0.0
 
         for pid in pids {
             guard let info = makeInfo(pid: pid) else { continue }
@@ -217,6 +219,9 @@ public actor TelemetryEngine {
                     sample.cpuTotal = sample.cpuUser + sample.cpuSystem
                     _ = secs
                 }
+                // cumulative CPU time (user+system) in seconds
+                sample.cpuTimeSeconds = machSeconds(cpu.user) + machSeconds(cpu.system)
+                sample.cpuTimeKnown = true
                 prevCpu[pid] = cpu
             }
 
@@ -243,6 +248,14 @@ public actor TelemetryEngine {
                     sample.idleWakeupsPerSec = Double(ru.ri_pkg_idle_wkups - prevW) / dt
                 }
                 prevWakeups[pid] = ru.ri_pkg_idle_wkups
+                // Billed energy (nanojoules, cumulative) → watts
+                if let prevE = prevEnergy[pid], ru.ri_billed_energy >= prevE {
+                    let dNJ = ru.ri_billed_energy - prevE
+                    let dt = max(now.timeIntervalSince(state.timestamp), 0.001)
+                    sample.powerW = Double(dNJ) / dt / 1e9
+                    sumPowerW += sample.powerW
+                }
+                prevEnergy[pid] = ru.ri_billed_energy
                 sample.socketCount = 0
             }
             if let vt = ProcInfo.virtualSize(pid) { sample.virtualSize = vt }
@@ -292,6 +305,7 @@ public actor TelemetryEngine {
                 prevDisk.removeValue(forKey: pid)
                 prevWakeups.removeValue(forKey: pid)
                 prevCsw.removeValue(forKey: pid)
+                prevEnergy.removeValue(forKey: pid)
             }
         }
         // bound terminated records
@@ -323,6 +337,7 @@ public actor TelemetryEngine {
         s.netTxBps = netDelta?.totalTx ?? sumNetTx
         s.gpuUtil = gpu.utilization
         s.gpuVram = gpu.vramBytes
+        s.powerW = sumPowerW
         s.isElevated = cp_is_root() != 0
         var g = GlobalSample(timestamp: now)
         g.cpuUser = s.globalCPUUser; g.cpuSystem = s.globalCPUSystem
@@ -330,6 +345,8 @@ public actor TelemetryEngine {
         g.diskReadBps = s.diskReadBps; g.diskWriteBps = s.diskWriteBps
         g.netRxBps = s.netRxBps; g.netTxBps = s.netTxBps
         g.gpuUtil = s.gpuUtil
+        g.gpuVram = s.gpuVram
+        g.powerW = s.powerW
         globalHistory.push(g)
         s.globalHistory = globalHistory.elements
         state = s

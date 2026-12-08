@@ -14,11 +14,13 @@ struct ProcRow: Identifiable {
     var hasChildren: Bool
     var isExpanded: Bool
     var record: ProcessRecord
+    /// Subtree-aggregated totals (tree mode only); nil in flat mode.
+    var agg: MetricTotals?
 }
 
 /// All available process-table columns. `allCases` order = display order.
 enum ProcColumn: String, CaseIterable, Identifiable {
-    case name, pid, cpu, mem, rss, vsize, faults
+    case name, pid, cpu, cpuTime, mem, rss, vsize, faults
     case disk, gpu, vram, net, sockets, wakeups, cswitch
     case sign, path, uid, parent, start
 
@@ -29,6 +31,7 @@ enum ProcColumn: String, CaseIterable, Identifiable {
         case .name: return "Process"
         case .pid: return "PID"
         case .cpu: return "CPU%"
+        case .cpuTime: return "CPU Time"
         case .mem: return "Memory"
         case .rss: return "RSS"
         case .vsize: return "Virt"
@@ -53,6 +56,7 @@ enum ProcColumn: String, CaseIterable, Identifiable {
         case .name: return 190
         case .pid: return 56
         case .cpu: return 120
+        case .cpuTime: return 96
         case .mem: return 90
         case .rss: return 80
         case .vsize: return 80
@@ -75,7 +79,7 @@ enum ProcColumn: String, CaseIterable, Identifiable {
     /// Numeric columns sort numerically; the rest compare as strings/dates.
     var isNumeric: Bool {
         switch self {
-        case .cpu, .mem, .rss, .vsize, .faults, .disk, .gpu, .vram,
+        case .cpu, .cpuTime, .mem, .rss, .vsize, .faults, .disk, .gpu, .vram,
              .net, .sockets, .wakeups, .cswitch, .pid, .uid, .parent:
             return true
         default:
@@ -87,7 +91,7 @@ enum ProcColumn: String, CaseIterable, Identifiable {
     /// subtree (process + all descendants) instead of the process alone.
     var aggregates: Bool {
         switch self {
-        case .cpu, .mem, .rss, .vsize, .faults, .disk, .gpu, .vram,
+        case .cpu, .cpuTime, .mem, .rss, .vsize, .faults, .disk, .gpu, .vram,
              .net, .sockets, .wakeups, .cswitch:
             return true
         default:
@@ -116,7 +120,7 @@ enum ProcColumn: String, CaseIterable, Identifiable {
 
     /// Default column set in display order.
     static let defaultVisible: [ProcColumn] = [
-        .name, .pid, .cpu, .mem, .disk, .gpu, .net, .sign, .path,
+        .name, .pid, .cpu, .cpuTime, .mem, .disk, .gpu, .net, .sign, .path,
     ]
 }
 
@@ -126,6 +130,8 @@ struct ProcessTableView: View {
     @State private var sortAsc = false
     @State private var headerWidth: CGFloat = 0
     @State private var dragColumn: ProcColumn?
+    @State private var resizeCol: ProcColumn?
+    @State private var resizeStartW: CGFloat = 0
 
     /// Visible columns in display order (order is user-reorderable).
     private var columns: [ProcColumn] { app.visibleColumns }
@@ -146,9 +152,11 @@ struct ProcessTableView: View {
         return out
     }
 
-    private func makeRow(_ rec: ProcessRecord, depth: Int, hasChildren: Bool, isExpanded: Bool) -> ProcRow {
+    private func makeRow(_ rec: ProcessRecord, depth: Int, hasChildren: Bool,
+                         isExpanded: Bool, agg: MetricTotals? = nil) -> ProcRow {
         ProcRow(pid: rec.info.pid, ppid: rec.info.ppid, name: rec.info.name, path: rec.info.path,
-                depth: depth, hasChildren: hasChildren, isExpanded: isExpanded, record: rec)
+                depth: depth, hasChildren: hasChildren, isExpanded: isExpanded,
+                record: rec, agg: agg)
     }
 
     /// Process's own numeric value for a column.
@@ -159,6 +167,7 @@ struct ProcessTableView: View {
         case .uid: return Double(rec.info.uid)
         case .parent: return Double(rec.info.ppid)
         case .cpu: return s?.cpuTotal ?? 0
+        case .cpuTime: return s?.cpuTimeSeconds ?? 0
         case .mem: return Double(s?.footprint ?? 0)
         case .rss: return Double(s?.rss ?? 0)
         case .vsize: return Double(s?.virtualSize ?? 0)
@@ -178,6 +187,7 @@ struct ProcessTableView: View {
     private func aggValue(_ col: ProcColumn, _ t: MetricTotals) -> Double {
         switch col {
         case .cpu: return t.cpuTotal
+        case .cpuTime: return t.cpuTimeSeconds
         case .mem: return t.footprint
         case .rss: return t.rss
         case .vsize: return t.virtualSize
@@ -206,6 +216,16 @@ struct ProcessTableView: View {
     private func less(_ a: ProcessRecord, _ b: ProcessRecord,
                       totals: [pid_t: MetricTotals]?) -> Bool {
         let col = sortKey
+        // CPU Time: processes whose taskinfo was inaccessible (no root)
+        // have no data — always sort them last, in both directions.
+        if col == .cpuTime {
+            func known(_ r: ProcessRecord) -> Bool {
+                if col.aggregates, let t = totals?[r.info.pid] { return t.cpuTimeKnown }
+                return r.latest?.cpuTimeKnown ?? false
+            }
+            let ak = known(a), bk = known(b)
+            if ak != bk { return ak }
+        }
         if col.isNumeric {
             let av = numericValue(col, a, totals)
             let bv = numericValue(col, b, totals)
@@ -271,7 +291,8 @@ struct ProcessTableView: View {
                     let kids = node.children
                     let expanded = !app.collapsed.contains(pid)
                     out.append(makeRow(node.record, depth: depth,
-                                       hasChildren: !kids.isEmpty, isExpanded: expanded))
+                                       hasChildren: !kids.isEmpty, isExpanded: expanded,
+                                       agg: totals[node.record.info.pid]))
                     if expanded { walk(kids, depth: depth + 1) }
                 }
             }
@@ -286,7 +307,7 @@ struct ProcessTableView: View {
             HStack(spacing: 0) {
                 ForEach(columns) { col in
                     header(col, flexible: col == columns.last)
-                        .gesture(dragGesture(for: col))
+                        .gesture(headerGesture(for: col))
                 }
             }
             .font(Theme.mono(9)).foregroundColor(Theme.dim)
@@ -310,18 +331,37 @@ struct ProcessTableView: View {
         .background(Theme.bg)
     }
 
-    /// Live reorder gesture: as the pointer crosses column midpoints the
-    /// dragged column jumps to the slot under the cursor. No animation —
-    /// the order is already final when the gesture ends.
-    private func dragGesture(for col: ProcColumn) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named("procHeaderRow"))
+    /// Single gesture per header: a press with little movement is a tap
+    /// (sort); a clear horizontal drag reorders the column live — the column
+    /// jumps to the slot under the cursor with no animation, and the order
+    /// is already final when the button is released.
+    private func headerGesture(for col: ProcColumn) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("procHeaderRow"))
             .onChanged { v in
-                dragColumn = col
+                let t = v.translation
+                if dragColumn == nil,
+                   abs(t.width) > 6, abs(t.width) > abs(t.height) * 1.5 {
+                    dragColumn = col
+                }
+                guard dragColumn == col else { return }
                 let idx = insertionIndex(forX: v.location.x, dragged: col)
                 let current = columns.firstIndex(of: col) ?? 0
                 if idx != current { app.moveColumn(col, toIndex: idx) }
             }
-            .onEnded { _ in dragColumn = nil }
+            .onEnded { v in
+                let moved = abs(v.translation.width) > 6 || abs(v.translation.height) > 6
+                let wasDragging = dragColumn == col
+                dragColumn = nil
+                guard !moved, !wasDragging else { return }
+                // tap → sort
+                if sortKey == col {
+                    sortAsc.toggle()
+                } else {
+                    sortKey = col
+                    // text columns default to ascending, metrics to descending
+                    sortAsc = !col.isNumeric
+                }
+            }
     }
 
     /// Maps a pointer x-position to an insertion index among the columns
@@ -331,12 +371,13 @@ struct ProcessTableView: View {
         let cols = columns
         guard !cols.isEmpty else { return 0 }
         var fixed: CGFloat = 0
-        if cols.count > 1 { for c in cols.dropLast() { fixed += c.width } }
+        if cols.count > 1 { for c in cols.dropLast() { fixed += app.columnWidth(c) } }
         var acc: CGFloat = 0
         var othersIdx = 0
         for (i, c) in cols.enumerated() {
             // last visible column absorbs the flexible leftover width
-            let w = i == cols.count - 1 ? max(c.width, headerWidth - fixed) : c.width
+            let cw = app.columnWidth(c)
+            let w = i == cols.count - 1 ? max(cw, headerWidth - fixed) : cw
             if c == dragged {
                 if x <= acc + w { return othersIdx } // dropped on itself → keep place
                 acc += w
@@ -349,6 +390,20 @@ struct ProcessTableView: View {
         return othersIdx
     }
 
+    /// Drag a column's trailing separator to resize it (live, persisted).
+    private func resizeGesture(for col: ProcColumn) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { v in
+                if resizeCol != col {
+                    resizeCol = col
+                    resizeStartW = app.columnWidth(col)
+                }
+                let w = min(max(resizeStartW + v.translation.width, 48), 800)
+                app.setColumnWidth(col, w)
+            }
+            .onEnded { _ in resizeCol = nil }
+    }
+
     private func header(_ col: ProcColumn, flexible: Bool) -> some View {
         HStack(spacing: 2) {
             if sortKey == col {
@@ -357,21 +412,28 @@ struct ProcessTableView: View {
             }
             Text(col.title)
         }
-        .frame(width: col.width, alignment: col.alignsTrailing ? .trailing : .leading)
+        .frame(width: app.columnWidth(col), alignment: col.alignsTrailing ? .trailing : .leading)
         .frame(maxWidth: flexible ? .infinity : nil,
                alignment: col.alignsTrailing ? .trailing : .leading)
-        .contentShape(Rectangle())
-        .background(dragColumn == col ? Theme.grid.opacity(0.6) : .clear)
-        .onTapGesture {
-            if sortKey == col {
-                sortAsc.toggle()
-            } else {
-                sortKey = col
-                // text columns default to ascending, metrics to descending
-                sortAsc = !col.isNumeric
+        .overlay(alignment: .trailing) {
+            if !flexible {
+                Rectangle().fill(Theme.grid.opacity(0.6)).frame(width: 0.5)
             }
         }
-        .draggable(col.rawValue)
+        .overlay(alignment: .trailing) {
+            if !flexible {
+                // invisible resize handle on the column boundary
+                Color.clear
+                    .frame(width: 7)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(resizeGesture(for: col))
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+            }
+        }
+        .contentShape(Rectangle())
+        .background(dragColumn == col ? Theme.grid.opacity(0.6) : .clear)
         .foregroundColor(sortKey == col ? Theme.fg : Theme.dim)
     }
 
@@ -425,13 +487,18 @@ struct ProcessRowView: View {
     }
 
     /// Applies the column's fixed width (or flexible space for the last
-    /// visible column) and alignment around bare cell content.
+    /// visible column), alignment and a trailing gridline separator.
     private func framed<V: View>(_ v: V, _ col: ProcColumn, flexible: Bool) -> some View {
         v
-            .frame(width: flexible ? nil : col.width,
+            .frame(width: flexible ? nil : app.columnWidth(col),
                    alignment: col.alignsTrailing ? .trailing : .leading)
             .frame(maxWidth: flexible ? .infinity : nil,
                    alignment: col.alignsTrailing ? .trailing : .leading)
+            .overlay(alignment: .trailing) {
+                if !flexible {
+                    Rectangle().fill(Theme.grid.opacity(0.6)).frame(width: 0.5)
+                }
+            }
     }
 
     @ViewBuilder
@@ -440,6 +507,7 @@ struct ProcessRowView: View {
         case .name: framed(nameCell, col, flexible: flexible)
         case .pid: framed(Text("\(row.pid)").font(Theme.mono(10)).foregroundColor(Theme.dim), col, flexible: flexible)
         case .cpu: framed(cpuCell, col, flexible: flexible)
+        case .cpuTime: framed(cpuTimeCell, col, flexible: flexible)
         case .mem: framed(memCell, col, flexible: flexible)
         case .rss: framed(Text(Fmt.bytes(latest?.rss ?? 0)).font(Theme.mono(10)).foregroundColor(Theme.memory), col, flexible: flexible)
         case .vsize: framed(Text(Fmt.bytes(latest?.virtualSize ?? 0)).font(Theme.mono(10)).foregroundColor(Theme.dim), col, flexible: flexible)
@@ -459,12 +527,13 @@ struct ProcessRowView: View {
         }
     }
 
-    /// Sparkline + value composite cell (bare — width applied by `framed`).
+    /// Sparkline fills the left part of the cell, the numeric value sits in
+    /// its own right-aligned zone — graph and number never touch.
     private func sparkCell<V: View>(_ spark: V, _ text: String, color: Color) -> some View {
-        HStack(spacing: 2) {
-            spark
+        HStack(spacing: 4) {
+            spark.frame(maxWidth: .infinity)
             Text(text).font(Theme.mono(10)).foregroundColor(color)
-                .frame(minWidth: 24, alignment: .trailing)
+                .frame(width: 52, alignment: .trailing)
         }
     }
 
@@ -492,16 +561,16 @@ struct ProcessRowView: View {
     private var cpuCell: some View {
         sparkCell(
             Sparkline(valuesA: hist.map(\.cpuUser), valuesB: hist.map(\.cpuSystem),
-                      colorA: Theme.cpuUser, colorB: Theme.cpuKernel, maxValue: 100)
-                .frame(width: 64, height: 14),
+                      colorA: Theme.cpuUser, colorB: Theme.cpuKernel, maxValue: nil)
+                .frame(height: 14),
             Fmt.pct(latest?.cpuTotal ?? 0), color: Theme.fg)
     }
 
     private var memCell: some View {
         sparkCell(
             Sparkline(valuesA: hist.map { Double($0.footprint) / sortMemMax },
-                      colorA: Theme.memory, maxValue: 1)
-                .frame(width: 44, height: 14),
+                      colorA: Theme.memory, maxValue: nil)
+                .frame(height: 14),
             Fmt.bytes(latest?.footprint ?? 0), color: Theme.memory)
     }
 
@@ -509,14 +578,14 @@ struct ProcessRowView: View {
         sparkCell(
             Sparkline(valuesA: hist.map { $0.diskReadBps + $0.diskWriteBps },
                       colorA: Theme.disk, maxValue: nil)
-                .frame(width: 44, height: 14),
+                .frame(height: 14),
             Fmt.rate((latest?.diskReadBps ?? 0) + (latest?.diskWriteBps ?? 0)), color: Theme.disk)
     }
 
     private var gpuCell: some View {
         sparkCell(
-            Sparkline(valuesA: hist.map(\.gpuUtil), colorA: Theme.gpu, maxValue: 100)
-                .frame(width: 34, height: 14),
+            Sparkline(valuesA: hist.map(\.gpuUtil), colorA: Theme.gpu, maxValue: nil)
+                .frame(height: 14),
             Fmt.pct(latest?.gpuUtil ?? 0), color: Theme.gpu)
     }
 
@@ -524,8 +593,22 @@ struct ProcessRowView: View {
         sparkCell(
             Sparkline(valuesA: hist.map { $0.netRxBps + $0.netTxBps },
                       colorA: Theme.network, maxValue: nil)
-                .frame(width: 44, height: 14),
+                .frame(height: 14),
             Fmt.rate((latest?.netRxBps ?? 0) + (latest?.netTxBps ?? 0)), color: Theme.network)
+    }
+
+    /// Own CPU time; in tree mode parents also show the subtree total in
+    /// parentheses — that is the value the column sorts by.
+    private var cpuTimeCell: some View {
+        let ownKnown = latest?.cpuTimeKnown == true
+        var text = ownKnown ? Fmt.duration(latest?.cpuTimeSeconds ?? 0) : "—"
+        if let agg = row.agg, row.hasChildren, agg.cpuTimeKnown {
+            let total = Fmt.duration(agg.cpuTimeSeconds)
+            if total != text { text += " (\(total))" }
+        }
+        return Text(text)
+            .font(Theme.mono(9)).foregroundColor(Theme.dim)
+            .lineLimit(1)
     }
 
     private var signCell: some View {

@@ -20,6 +20,9 @@ public struct MetricSample: Sendable, Equatable {
     public var idleWakeupsPerSec: Double
     public var contextSwitchesPerSec: Double
     public var socketCount: Int
+    public var powerW: Double        // billed energy rate, watts
+    public var cpuTimeSeconds: Double // cumulative user+system CPU time
+    public var cpuTimeKnown: Bool    // false when taskinfo was inaccessible (no root)
 
     public init(timestamp: Date = .now) {
         self.timestamp = timestamp
@@ -29,7 +32,9 @@ public struct MetricSample: Sendable, Equatable {
         self.gpuUtil = 0; self.gpuVram = 0
         self.netRxBps = 0; self.netTxBps = 0
         self.idleWakeupsPerSec = 0; self.contextSwitchesPerSec = 0
-        self.socketCount = 0
+        self.socketCount = 0; self.powerW = 0
+        self.cpuTimeSeconds = 0
+        self.cpuTimeKnown = false
     }
 }
 
@@ -94,6 +99,8 @@ public struct GlobalSample: Sendable {
     public var netRxBps: Double
     public var netTxBps: Double
     public var gpuUtil: Double
+    public var gpuVram: UInt64
+    public var powerW: Double
 
     public init(timestamp: Date = .now) {
         self.timestamp = timestamp
@@ -101,7 +108,7 @@ public struct GlobalSample: Sendable {
         self.memUsed = 0; self.memTotal = 0
         self.diskReadBps = 0; self.diskWriteBps = 0
         self.netRxBps = 0; self.netTxBps = 0
-        self.gpuUtil = 0
+        self.gpuUtil = 0; self.gpuVram = 0; self.powerW = 0
     }
 }
 
@@ -120,6 +127,7 @@ public struct TelemetryState: Sendable {
     public var netTxBps: Double
     public var gpuUtil: Double
     public var gpuVram: UInt64
+    public var powerW: Double
     public var timestamp: Date
     public var isElevated: Bool
     public var globalHistory: [GlobalSample]
@@ -130,7 +138,7 @@ public struct TelemetryState: Sendable {
         self.memoryUsed = 0; self.memoryTotal = 0; self.memoryPressure = 0
         self.diskReadBps = 0; self.diskWriteBps = 0
         self.netRxBps = 0; self.netTxBps = 0
-        self.gpuUtil = 0; self.gpuVram = 0
+        self.gpuUtil = 0; self.gpuVram = 0; self.powerW = 0
         self.timestamp = .now
         self.isElevated = cp_is_root() != 0
         self.globalHistory = []
@@ -154,6 +162,11 @@ public struct MetricTotals: Sendable {
     public var idleWakeupsPerSec: Double = 0
     public var contextSwitchesPerSec: Double = 0
     public var socketCount: Double = 0
+    public var powerW: Double = 0
+    public var cpuTimeSeconds: Double = 0
+    /// True if any process in the aggregate reported CPU time (i.e. we had
+    /// permission to read taskinfo). Used to sort "unknown" last.
+    public var cpuTimeKnown: Bool = false
 
     public init() {}
 
@@ -177,6 +190,9 @@ public struct MetricTotals: Sendable {
         idleWakeupsPerSec += s.idleWakeupsPerSec
         contextSwitchesPerSec += s.contextSwitchesPerSec
         socketCount += Double(s.socketCount)
+        powerW += s.powerW
+        cpuTimeSeconds += s.cpuTimeSeconds
+        cpuTimeKnown = cpuTimeKnown || s.cpuTimeKnown
     }
 
     public mutating func add(_ o: MetricTotals) {
@@ -188,6 +204,9 @@ public struct MetricTotals: Sendable {
         idleWakeupsPerSec += o.idleWakeupsPerSec
         contextSwitchesPerSec += o.contextSwitchesPerSec
         socketCount += o.socketCount
+        powerW += o.powerW
+        cpuTimeSeconds += o.cpuTimeSeconds
+        cpuTimeKnown = cpuTimeKnown || o.cpuTimeKnown
     }
 }
 

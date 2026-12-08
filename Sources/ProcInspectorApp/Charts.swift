@@ -11,13 +11,32 @@ struct Sparkline: View {
     var maxValue: Double? = nil
     var fill: Bool = true
 
+    /// Smoothed auto-scale: eases toward the window max — fast attack on new
+    /// peaks (0.4), slow decay (0.08) so the axis doesn't jump around.
+    @State private var smoothMax: Double = 1
+
+    private var autoTarget: Double {
+        max(valuesA.max() ?? 1, valuesB.max() ?? 0, 1)
+    }
+
+    private func easeScale() {
+        guard maxValue == nil else { return }
+        let target = autoTarget
+        let k = target > smoothMax ? 0.4 : 0.08
+        smoothMax += (target - smoothMax) * k
+    }
+
     var body: some View {
         Canvas { ctx, size in
             let w = size.width, h = size.height
             guard w > 1, h > 1, !valuesA.isEmpty else { return }
             let n = valuesA.count
-            let maxV = maxValue ?? max(valuesA.max() ?? 1, valuesB.max() ?? 0, 1)
-            func x(_ i: Int) -> CGFloat { CGFloat(i) / CGFloat(max(n - 1, 1)) * w }
+            let maxV = maxValue ?? max(smoothMax, 1)
+            // Fixed horizontal scale tied to history capacity (120): the
+            // chart fills the width exactly when the buffer is full and
+            // starts scrolling the moment the oldest sample drops off.
+            let dx = w / 120
+            func x(_ i: Int) -> CGFloat { w - CGFloat(n - 1 - i) * dx }
             func y(_ v: Double) -> CGFloat { h - CGFloat(min(max(v / maxV, 0), 1)) * h }
 
             // gridlines
@@ -30,7 +49,7 @@ struct Sparkline: View {
 
             if valuesB.isEmpty {
                 var path = Path()
-                path.move(to: CGPoint(x: 0, y: h))
+                path.move(to: CGPoint(x: x(0), y: h))
                 for i in 0..<n { path.addLine(to: CGPoint(x: x(i), y: y(valuesA[i]))) }
                 path.addLine(to: CGPoint(x: w, y: h))
                 path.closeSubpath()
@@ -55,7 +74,7 @@ struct Sparkline: View {
                 ctx.fill(band, with: .color((colorB ?? Theme.cpuKernel).opacity(0.4)))
                 // fill A under base
                 var under = Path()
-                under.move(to: CGPoint(x: 0, y: h))
+                under.move(to: CGPoint(x: x(0), y: h))
                 for i in 0..<n { under.addLine(to: CGPoint(x: x(i), y: y(base[i]))) }
                 under.addLine(to: CGPoint(x: w, y: h))
                 under.closeSubpath()
@@ -72,6 +91,9 @@ struct Sparkline: View {
                 ctx.stroke(lb, with: .color(colorB ?? Theme.cpuKernel), lineWidth: 1)
             }
         }
+        .onAppear { easeScale() }
+        .onChange(of: valuesA) { _, _ in easeScale() }
+        .onChange(of: valuesB) { _, _ in easeScale() }
     }
 }
 
@@ -85,14 +107,31 @@ struct HistogramView: View {
     var current: Double? = nil
     var minMax: (min: Double, max: Double, avg: Double)? = nil
 
+    @State private var smoothMax: Double = 1
+
+    private var autoTarget: Double {
+        max(samplesA.max() ?? 1, samplesB.max() ?? 0, 1)
+    }
+
+    private func easeScale() {
+        guard maxValue == nil else { return }
+        let target = autoTarget
+        let k = target > smoothMax ? 0.4 : 0.08
+        smoothMax += (target - smoothMax) * k
+    }
+
     var body: some View {
         VStack(spacing: 2) {
             Canvas { ctx, size in
                 let w = size.width, h = size.height - 14
                 guard w > 1, h > 1 else { return }
                 let n = max(samplesA.count, 1)
-                let bw = w / CGFloat(n)
-                let maxV = maxValue ?? max(samplesA.max() ?? 1, samplesB.max() ?? 0, 1)
+                // Fixed horizontal scale like Sparkline: the full 120-sample
+                // history spans the width; scrolling starts when the buffer
+                // is full.
+                let bw = w / 120
+                func bx(_ i: Int) -> CGFloat { w - CGFloat(n - i) * bw }
+                let maxV = maxValue ?? max(smoothMax, 1)
                 func y(_ v: Double) -> CGFloat { h - CGFloat(min(max(v / maxV, 0), 1)) * h }
                 // gridlines every 25%
                 for gy in stride(from: 0.0, through: 1.0, by: 0.25) {
@@ -103,7 +142,7 @@ struct HistogramView: View {
                 }
                 if samplesB.isEmpty {
                     for (i, v) in samplesA.enumerated() {
-                        let x = CGFloat(i) * bw
+                        let x = bx(i)
                         var p = Path()
                         p.addRect(CGRect(x: x, y: y(v), width: max(bw - 0.5, 0.5), height: h - y(v)))
                         ctx.fill(p, with: .color(colorA.opacity(0.8)))
@@ -111,7 +150,7 @@ struct HistogramView: View {
                 } else {
                     for i in 0..<min(samplesA.count, samplesB.count) {
                         let a = min(samplesA[i], maxV), b = min(samplesB[i], maxV)
-                        let x = CGFloat(i) * bw
+                        let x = bx(i)
                         let total = a + b
                         if total <= 0 { continue }
                         let ha = h * CGFloat(a / maxV)
@@ -124,6 +163,9 @@ struct HistogramView: View {
                 }
             }
             .frame(height: 140)
+            .onAppear { easeScale() }
+            .onChange(of: samplesA) { _, _ in easeScale() }
+            .onChange(of: samplesB) { _, _ in easeScale() }
             HStack {
                 if let mm = minMax {
                     Text(String(format: "min %.1f  max %.1f  avg %.1f", mm.min, mm.max, mm.avg))

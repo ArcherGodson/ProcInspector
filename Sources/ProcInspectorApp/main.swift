@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // App draws its own phosphor-on-black theme; force dark appearance so
+        // system controls (menu labels, pickers) don't render black-on-black.
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         // Icon: generate a simple phosphor glyph if no bundle icon exists.
         if NSApp.applicationIconImage == nil {
             NSApp.applicationIconImage = makeIcon()
@@ -90,7 +93,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.title = RootAccess.isRoot ? "Process Inspector [ROOT]" : "Process Inspector"
             window.contentView = hosting
             window.minSize = NSSize(width: 900, height: 500)
-            window.center()
+            window.appearance = NSAppearance(named: .darkAqua)
+            // Persist frame (position + size) across launches.
+            window.setFrameAutosaveName("ProcInspectorMain")
+            if !window.setFrameUsingName("ProcInspectorMain", force: false) {
+                window.center()
+            }
             mainWindow = window
         }
         mainWindow?.makeKeyAndOrderFront(nil)

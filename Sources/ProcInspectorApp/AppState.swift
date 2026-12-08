@@ -32,6 +32,15 @@ enum Fmt {
         if s < 86400 { return "\(s / 3600)h\((s % 3600) / 60)m" }
         return "\(s / 86400)d\((s % 86400) / 3600)h"
     }
+    /// CPU-time duration: "45s" isn't used — always h:mm:ss style:
+    /// "12:34" (m:ss), "1:02:03" (h:mm:ss), "2d 03:04" (d+hh:mm).
+    static func duration(_ seconds: Double) -> String {
+        let s = Int(max(seconds, 0))
+        let d = s / 86400, h = (s % 86400) / 3600, m = (s % 3600) / 60, sec = s % 60
+        if d > 0 { return String(format: "%dd %02d:%02d", d, h, m) }
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, sec) }
+        return String(format: "%d:%02d", m, sec)
+    }
 }
 
 /// Root relaunch via osascript administrator privileges.
@@ -68,6 +77,17 @@ final class AppState: ObservableObject {
     @Published var selectedPID: pid_t? = nil
     @Published var showHandleSearch = false
     @Published var openCards: [pid_t] = []
+    /// User column-width overrides keyed by ProcColumn rawValue (persisted).
+    @Published var columnWidths: [String: CGFloat] = [:] {
+        didSet {
+            UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: columnWidths.map { ($0.key, Double($0.value)) }),
+                                      forKey: "columnWidths")
+        }
+    }
+    /// Metric rendered in the dock icon (persisted).
+    @Published var iconMetric: IconMetric = .cpu {
+        didSet { UserDefaults.standard.set(iconMetric.rawValue, forKey: "dockIconMetric") }
+    }
     /// User-visible table columns in display order (persisted in UserDefaults).
     @Published var visibleColumns: [ProcColumn] = [] {
         didSet {
@@ -78,11 +98,22 @@ final class AppState: ObservableObject {
     private var pollTask: Task<Void, Never>?
 
     init() {
+        if let savedWidths = UserDefaults.standard.dictionary(forKey: "columnWidths") as? [String: Double] {
+            columnWidths = savedWidths.mapValues { CGFloat($0) }
+        }
+        if let raw = UserDefaults.standard.string(forKey: "dockIconMetric"),
+           let m = IconMetric(rawValue: raw) {
+            iconMetric = m
+        }
         let saved = UserDefaults.standard.stringArray(forKey: "visibleColumns")
             .flatMap { $0.compactMap(ProcColumn.init(rawValue:)) }
         var cols = saved?.isEmpty == false ? saved! : ProcColumn.defaultVisible
         if !cols.contains(.name) { cols.insert(.name, at: 0) }
         if !cols.contains(.pid) { cols.insert(.pid, at: min(1, cols.count)) }
+        // one-off migration: show CPU Time next to CPU% for existing installs
+        if !cols.contains(.cpuTime), let i = cols.firstIndex(of: .cpu) {
+            cols.insert(.cpuTime, at: i + 1)
+        }
         visibleColumns = cols
         pollTask = Task { [weak self] in
             guard let self else { return }
@@ -94,7 +125,10 @@ final class AppState: ObservableObject {
                 tick += 1
                 if tick % 10 == 0 { await engine.fillSigning(limit: 25) }
                 let s = await engine.latest()
-                await MainActor.run { self.state = s }
+                await MainActor.run {
+                    self.state = s
+                    DockIcon.update(s, metric: self.iconMetric)
+                }
             }
         }
     }
@@ -124,8 +158,19 @@ final class AppState: ObservableObject {
     func refresh() {
         Task {
             let s = await engine.sampleOnce()
-            await MainActor.run { self.state = s }
+            await MainActor.run {
+                self.state = s
+                DockIcon.update(s, metric: self.iconMetric)
+            }
         }
+    }
+
+    func columnWidth(_ col: ProcColumn) -> CGFloat {
+        columnWidths[col.rawValue] ?? col.width
+    }
+
+    func setColumnWidth(_ col: ProcColumn, _ w: CGFloat) {
+        columnWidths[col.rawValue] = w
     }
 
     /// Move a column to `idx` in the array *excluding* the column itself

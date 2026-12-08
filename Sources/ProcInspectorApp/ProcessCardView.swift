@@ -136,7 +136,7 @@ struct ProcessCardView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 histCard("CPU (User vs Kernel %)", a: perfHist.map(\.cpuUser), b: perfHist.map(\.cpuSystem),
-                         ca: Theme.cpuUser, cb: Theme.cpuKernel, cur: latest?.cpuTotal, maxV: 100)
+                         ca: Theme.cpuUser, cb: Theme.cpuKernel, cur: latest?.cpuTotal)
                 histCard("Physical Memory (bytes)", a: perfHist.map { Double($0.footprint) },
                          ca: Theme.memory, cur: latest.map { Double($0.footprint) })
                 histCard("Page Faults", a: perfHist.map { Double($0.pageFaults) },
@@ -145,7 +145,7 @@ struct ProcessCardView: View {
                          ca: Theme.disk, cb: Theme.disk.opacity(0.6),
                          cur: latest.map { $0.diskReadBps + $0.diskWriteBps })
                 histCard("GPU Util (%)", a: perfHist.map(\.gpuUtil),
-                         ca: Theme.gpu, cur: latest?.gpuUtil, maxV: 100)
+                         ca: Theme.gpu, cur: latest?.gpuUtil)
                 histCard("Network (bytes/s)", a: perfHist.map(\.netRxBps), b: perfHist.map(\.netTxBps),
                          ca: Theme.network, cb: Theme.network.opacity(0.6),
                          cur: latest.map { $0.netRxBps + $0.netTxBps })
@@ -167,7 +167,7 @@ struct ProcessCardView: View {
         return VStack(alignment: .leading, spacing: 2) {
             Text(title).font(Theme.mono(9)).foregroundColor(Theme.dim)
             HistogramView(samplesA: a, samplesB: b, colorA: ca, colorB: cb,
-                          maxValue: maxV ?? (vals.max() ?? 1) * 1.1,
+                          maxValue: maxV,
                           current: cur, minMax: stats)
         }
     }

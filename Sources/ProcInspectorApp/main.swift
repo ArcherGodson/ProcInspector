@@ -28,7 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func maybeSnapshot() {
         guard let path = ProcessInfo.processInfo.environment["PROCINSPECTOR_SNAPSHOT"],
               !path.isEmpty else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+        let delay = ProcessInfo.processInfo.environment["PROCINSPECTOR_SNAPSHOT_DELAY"]
+            .flatMap(TimeInterval.init) ?? 6
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let view = self?.mainWindow?.contentView,
                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: rep)

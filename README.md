@@ -4,7 +4,7 @@ A high-performance, native macOS system monitor and deep process inspector inspi
 Windows Process Explorer. Written in Swift + C/ObjC, zero third-party dependencies,
 targeting **Apple Silicon (arm64)** and **macOS 14.0+**.
 
-![ProcInspector screenshot](docs/screenshot.png)
+![ProcInspector screenshot](https://raw.githubusercontent.com/ArcherGodson/ProcInspector/main/docs/screenshot.png?v=2)
 
 ## Features
 

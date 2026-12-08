@@ -54,6 +54,27 @@ Pure SwiftPM package, three targets, no external dependencies:
 - Code signing via `SecStaticCode` / `SecCodeCopySigningInformation`
   (Apple / Signed / Ad-hoc / Unsigned + entitlements).
 
+## Install
+
+**Homebrew (recommended):**
+
+```sh
+brew tap ArcherGodson/tap
+brew install --cask procinspector
+```
+
+**DMG:** download `ProcInspector-<version>-arm64.dmg` from
+[GitHub Releases](https://github.com/ArcherGodson/ProcInspector/releases),
+open it and drag `ProcInspector.app` to Applications.
+
+**Build from source:** see [Build & Run](#build--run) below.
+
+The app is ad-hoc signed. If Gatekeeper blocks it, right-click → Open, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/ProcInspector.app
+```
+
 ## Build & Run
 
 ```sh

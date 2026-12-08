@@ -14,8 +14,10 @@ SWIFTC_FLAGS := -Xswiftc -external-plugin-path -Xswiftc "$(PLUG)\#$(SRV)" -Xswif
 APP    := ProcInspector
 BINDIR := .build/out/Products
 APP_BUNDLE := dist/$(APP).app
+VERSION ?= 0.1.0
+DMG    := dist/$(APP)-$(VERSION)-arm64.dmg
 
-.PHONY: build run test app bundle clean
+.PHONY: build run test app bundle dmg clean
 
 build:
 	swift build $(SWIFTC_FLAGS)
@@ -38,6 +40,17 @@ app bundle:
 	@cp docs/screenshot.png "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
 	@codesign --force --deep --sign - "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE) — double-click to run, or: open $(APP_BUNDLE)"
+
+## Compressed DMG with an /Applications symlink for drag-install.
+## Override version: make dmg VERSION=0.2.0
+dmg: bundle
+	@rm -rf /tmp/$(APP)-dmg
+	@mkdir -p /tmp/$(APP)-dmg
+	@cp -R "$(APP_BUNDLE)" /tmp/$(APP)-dmg/
+	@ln -s /Applications /tmp/$(APP)-dmg/Applications
+	@hdiutil create -volname "$(APP)" -srcfolder /tmp/$(APP)-dmg -ov -format UDZO "$(DMG)" >/dev/null
+	@rm -rf /tmp/$(APP)-dmg
+	@echo "Built $(DMG)"
 
 clean:
 	swift package clean

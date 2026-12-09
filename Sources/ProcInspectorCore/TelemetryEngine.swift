@@ -166,20 +166,24 @@ public actor TelemetryEngine {
         var netDelta: (perPid: [pid_t: (rx: Double, tx: Double)], totalRx: Double, totalTx: Double, dt: Double)? = nil
         if let snap = netSnap {
             let prev = prevNetCounters
-            let dt = prevNetTime.map { now.timeIntervalSince($0) } ?? 1
-            var per: [pid_t: (Double, Double)] = [:]
-            var totRx = 0.0, totTx = 0.0
-            for (pid, cur) in snap.counters {
-                let p = prev[pid] ?? (0, 0)
-                let drx = Double(cur.rx > p.rx ? cur.rx - p.rx : 0)
-                let dtx = Double(cur.tx > p.tx ? cur.tx - p.tx : 0)
-                per[pid] = (drx / dt, dtx / dt)
-                totRx += drx; totTx += dtx
+            // First snapshot only establishes the baseline — counters are
+            // cumulative since process start, so deltas would be bogus.
+            if let t0 = prevNetTime {
+                let dt = now.timeIntervalSince(t0)
+                var per: [pid_t: (Double, Double)] = [:]
+                var totRx = 0.0, totTx = 0.0
+                for (pid, cur) in snap.counters {
+                    let p = prev[pid] ?? (0, 0)
+                    let drx = Double(cur.rx > p.rx ? cur.rx - p.rx : 0)
+                    let dtx = Double(cur.tx > p.tx ? cur.tx - p.tx : 0)
+                    per[pid] = (drx / dt, dtx / dt)
+                    totRx += drx; totTx += dtx
+                }
+                lastNetRates = per
+                netDelta = (per, totRx / dt, totTx / dt, dt)
             }
             prevNetCounters = snap.counters
             prevNetTime = now
-            lastNetRates = per
-            netDelta = (per, totRx / dt, totTx / dt, dt)
         } else if !lastNetRates.isEmpty {
             // reuse last rates; totals approximated from per-pid sums
             var totRx = 0.0, totTx = 0.0
@@ -285,9 +289,8 @@ public actor TelemetryEngine {
                 }
                 sumNetRx += sample.netRxBps
                 sumNetTx += sample.netTxBps
-            } else {
-                sample.socketCount = ProcInfo.socketCount(pid)
             }
+            sample.socketCount = ProcInfo.socketCount(pid)
 
             rec.history.push(sample)
             rec.latest = sample

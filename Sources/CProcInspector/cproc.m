@@ -344,52 +344,157 @@ void cp_gpu_stats_free(cp_gpu_stats_t *s) {
     memset(s, 0, sizeof(*s));
 }
 
-/* ---------------- NetworkStatistics (objc runtime) ---------------- */
+/* ---------------- NetworkStatistics (private C API) ---------------- */
+/*
+ * The legacy ObjC `NStatManager` class no longer exists; the live API is a
+ * set of C functions in the private NetworkStatistics.framework:
+ *   NStatManagerCreate(allocator, queue, ^(source, event))
+ *   NStatManagerAddAllTCP / AddAllUDP / QueryAllSources(+Descriptions)
+ *   NStatSourceSet{Description,Counts,Removed}Block
+ * Descriptions carry the owning pid; counts carry cumulative rx/tx bytes.
+ * We keep a persistent manager and aggregate counts per pid; the snapshot
+ * function returns the latest accumulated counters (non-blocking).
+ */
 
-int cp_nstat_available(void) {
-    void *h = dlopen("/System/Library/Frameworks/NetworkStatistics.framework/NetworkStatistics", RTLD_LAZY);
-    if (!h) return 0;
-    dlclose(h);
-    return NSClassFromString(@"NStatManager") != Nil;
+typedef void *(*NStatMgrCreateFn)(CFAllocatorRef, dispatch_queue_t, void (^)(void *, int));
+typedef void (*NStatMgrVoidFn)(void *);
+typedef void (*NStatMgrFlagsFn)(void *, uint32_t);
+typedef int  (*NStatMgrIntFn)(void *);
+typedef void (*NStatMgrQueryFn)(void *, void (^)(void));
+typedef void (*NStatSrcDescBlockFn)(void *, void (^)(NSDictionary *));
+typedef void (*NStatSrcCountsBlockFn)(void *, void (^)(NSDictionary *));
+typedef void (*NStatSrcVoidBlockFn)(void *, void (^)(void));
+typedef void (*NStatSrcQueryFn)(void *);
+
+static struct {
+    NStatMgrCreateFn create;
+    NStatMgrVoidFn destroy;
+    NStatMgrFlagsFn setFlags;
+    NStatMgrIntFn addTCP, addUDP;
+    NStatMgrQueryFn queryAll, queryAllDesc;
+    NStatSrcDescBlockFn setDescBlock;
+    NStatSrcCountsBlockFn setCountsBlock;
+    NStatSrcVoidBlockFn setRemovedBlock;
+    NStatSrcQueryFn queryDesc, queryCounts;
+} nstat = {0};
+
+static dispatch_queue_t nstatQ;
+static void *nstatMgr;
+static NSMutableDictionary *nstatSources; /* src ptr -> @{desc, counts} */
+static BOOL nstatBooted;
+static NSString *nstatKeyPID, *nstatKeyRX, *nstatKeyTX;
+
+static NSString *nstat_resolve_key(const char *sym, NSString *fallback) {
+    CFStringRef *p = dlsym(RTLD_DEFAULT, sym);
+    return (p && *p) ? (__bridge NSString *)*p : fallback;
 }
 
-/* Lightweight per-process network via socket fd byte counters is not public;
-   we snapshot NStatSource per-process byte counters via objc runtime. */
+static void nstat_boot(void) {
+    if (nstatBooted) return;
+    nstatBooted = YES;
+    void *h = dlopen("/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics",
+                     RTLD_LAZY | RTLD_GLOBAL);
+    if (!h) h = dlopen("/System/Library/Frameworks/NetworkStatistics.framework/NetworkStatistics",
+                      RTLD_LAZY | RTLD_GLOBAL);
+    if (!h) return;
+#define NSYM(field, name) field = (void *)dlsym(h, name)
+    NSYM(nstat.create, "NStatManagerCreate");
+    NSYM(nstat.destroy, "NStatManagerDestroy");
+    NSYM(nstat.setFlags, "NStatManagerSetFlags");
+    NSYM(nstat.addTCP, "NStatManagerAddAllTCP");
+    NSYM(nstat.addUDP, "NStatManagerAddAllUDP");
+    NSYM(nstat.queryAll, "NStatManagerQueryAllSources");
+    NSYM(nstat.queryAllDesc, "NStatManagerQueryAllSourcesDescriptions");
+    NSYM(nstat.setDescBlock, "NStatSourceSetDescriptionBlock");
+    NSYM(nstat.setCountsBlock, "NStatSourceSetCountsBlock");
+    NSYM(nstat.setRemovedBlock, "NStatSourceSetRemovedBlock");
+    NSYM(nstat.queryDesc, "NStatSourceQueryDescription");
+    NSYM(nstat.queryCounts, "NStatSourceQueryCounts");
+#undef NSYM
+    if (!nstat.create || !nstat.addTCP || !nstat.addUDP ||
+        !nstat.setDescBlock || !nstat.setCountsBlock || !nstat.setRemovedBlock) return;
+
+    nstatKeyPID = nstat_resolve_key("kNStatSrcKeyPID", @"pid");
+    nstatKeyRX = nstat_resolve_key("kNStatSrcKeyRxBytes", @"rxBytes");
+    nstatKeyTX = nstat_resolve_key("kNStatSrcKeyTxBytes", @"txBytes");
+
+    nstatQ = dispatch_queue_create("procinspector.nstat", DISPATCH_QUEUE_SERIAL);
+    nstatSources = [NSMutableDictionary dictionary];
+
+    nstatMgr = nstat.create(kCFAllocatorDefault, nstatQ, ^(void *src, int event) {
+        NSValue *key = [NSValue valueWithPointer:src];
+        @synchronized(nstatSources) {
+            nstatSources[key] = [NSMutableDictionary dictionary];
+        }
+        nstat.setDescBlock(src, ^(NSDictionary *desc) {
+            @synchronized(nstatSources) {
+                NSMutableDictionary *e = nstatSources[key];
+                if (e) e[@"desc"] = desc;
+            }
+        });
+        nstat.setCountsBlock(src, ^(NSDictionary *counts) {
+            @synchronized(nstatSources) {
+                NSMutableDictionary *e = nstatSources[key];
+                if (e) e[@"counts"] = counts;
+            }
+        });
+        nstat.setRemovedBlock(src, ^{
+            @synchronized(nstatSources) {
+                [nstatSources removeObjectForKey:key];
+            }
+        });
+        if (nstat.queryDesc) nstat.queryDesc(src);
+        if (nstat.queryCounts) nstat.queryCounts(src);
+    });
+    if (!nstatMgr) return;
+    if (nstat.setFlags) nstat.setFlags(nstatMgr, 0);
+    nstat.addTCP(nstatMgr);
+    nstat.addUDP(nstatMgr);
+}
+
+int cp_nstat_available(void) {
+    static int avail = -1;
+    if (avail < 0) {
+        nstat_boot();
+        avail = nstatMgr ? 1 : 0;
+    }
+    return avail;
+}
 
 int cp_nstat_snapshot(pid_t **out_pids, uint64_t **out_rx, uint64_t **out_tx, uint32_t *out_count) {
     *out_pids = NULL; *out_rx = NULL; *out_tx = NULL; *out_count = 0;
-    Class mgrCls = NSClassFromString(@"NStatManager");
-    if (!mgrCls) return -1;
-    id mgr = ((id(*)(id,SEL))objc_msgSend)((id)mgrCls, sel_registerName("sharedManager"));
-    if (!mgr) return -1;
-    /* sourcesMatchingPredicate:nil -> all sources (slow but complete) */
-    id sources = ((id(*)(id,SEL,id))objc_msgSend)(mgr, sel_registerName("sourcesMatchingPredicate:"), nil);
-    if (!sources) return -1;
-    NSUInteger n = (NSUInteger)((NSUInteger(*)(id,SEL))objc_msgSend)(sources, sel_registerName("count"));
-    if (n == 0 || n > 200000) return -1;
-    pid_t *pids = calloc(n, sizeof(pid_t));
-    uint64_t *rx = calloc(n, sizeof(uint64_t));
-    uint64_t *tx = calloc(n, sizeof(uint64_t));
-    if (!pids || !rx || !tx) { free(pids); free(rx); free(tx); return -1; }
-    uint32_t count = 0;
-    for (NSUInteger i = 0; i < n; i++) {
-        id src = ((id(*)(id,SEL,NSUInteger))objc_msgSend)(sources, sel_registerName("objectAtIndex:"), i);
-        if (!src) continue;
-        long pid = ((long(*)(id,SEL))objc_msgSend)(src, sel_registerName("processID"));
-        if (pid <= 0) continue;
-        id rxn = ((id(*)(id,SEL))objc_msgSend)(src, sel_registerName("rxBytes"));
-        id txn = ((id(*)(id,SEL))objc_msgSend)(src, sel_registerName("txBytes"));
-        if (!rxn || !txn) continue;
-        /* aggregate multiple interfaces per pid */
-        uint64_t rxv = (uint64_t)[rxn unsignedLongLongValue];
-        uint64_t txv = (uint64_t)[txn unsignedLongLongValue];
-        int found = -1;
-        for (uint32_t j = 0; j < count; j++) if (pids[j] == (pid_t)pid) { found = (int)j; break; }
-        if (found < 0 && count < n) { found = (int)count++; pids[found] = (pid_t)pid; }
-        if (found >= 0) { rx[found] += rxv; tx[found] += txv; }
+    if (cp_nstat_available() != 1) return -1;
+
+    /* Ask the kernel for fresh counts; results arrive via the blocks above
+       on nstatQ and are picked up on the next snapshot. */
+    if (nstat.queryAll) nstat.queryAll(nstatMgr, ^{});
+    if (nstat.queryAllDesc) nstat.queryAllDesc(nstatMgr, ^{});
+
+    @synchronized(nstatSources) {
+        NSUInteger n = nstatSources.count;
+        if (n == 0 || n > 200000) return -1;
+        pid_t *pids = calloc(n, sizeof(pid_t));
+        uint64_t *rx = calloc(n, sizeof(uint64_t));
+        uint64_t *tx = calloc(n, sizeof(uint64_t));
+        if (!pids || !rx || !tx) { free(pids); free(rx); free(tx); return -1; }
+        uint32_t count = 0;
+        for (NSValue *key in nstatSources) {
+            NSDictionary *e = nstatSources[key];
+            NSDictionary *desc = e[@"desc"];
+            NSDictionary *counts = e[@"counts"];
+            NSNumber *pn = desc[nstatKeyPID];
+            long pid = pn ? [pn longValue] : 0;
+            if (pid <= 0) continue;
+            uint64_t rxv = [counts[nstatKeyRX] unsignedLongLongValue];
+            uint64_t txv = [counts[nstatKeyTX] unsignedLongLongValue];
+            int found = -1;
+            for (uint32_t j = 0; j < count; j++) if (pids[j] == (pid_t)pid) { found = (int)j; break; }
+            if (found < 0 && count < n) { found = (int)count++; pids[found] = (pid_t)pid; }
+            if (found >= 0) { rx[found] += rxv; tx[found] += txv; }
+        }
+        *out_pids = pids; *out_rx = rx; *out_tx = tx; *out_count = count;
+        return 0;
     }
-    *out_pids = pids; *out_rx = rx; *out_tx = tx; *out_count = count;
-    return 0;
 }
 
 void cp_nstat_free(void *p) { free(p); }

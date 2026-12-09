@@ -109,6 +109,22 @@ PROCINSPECTOR_SNAPSHOT=docs/screenshot.png .build/out/Products/Debug/ProcInspect
 Requirements: macOS 14.0+, arm64. Root access is optional but recommended for full
 visibility into system processes.
 
+### System-level notes
+
+- **Network traffic** uses the private `NetworkStatistics.framework` C API
+  (`NStatManagerCreate`/`AddAllTCP`/`AddAllUDP`/`QueryAllSources`). The framework
+  lives under `/System/Library/PrivateFrameworks/` and is loaded via `dlopen` —
+  the legacy ObjC `NStatManager` class no longer exists on macOS 27, and Apple
+  could change or remove this API in future releases. Per-process network
+  counters degrade gracefully to zero if unavailable.
+- **CPU Time / CPU%** for other users' and root-owned processes require
+  privileges: `proc_pidinfo(PROC_PIDTASKINFO)` returns `EPERM` without root, so
+  those rows show `—` and sort last. `ps`/`top` are unaffected only because they
+  run setuid-root. Use **Relaunch as Root** for complete coverage.
+- **Code signing / entitlements** of inspected processes are read via
+  `SecStaticCode`/`csops`; SIP-protected and hardened-runtime processes report
+  limited attributes by design.
+
 ## Tests
 
 `Tests/ProcInspectorCoreTests` (swift-testing): ring-buffer semantics, process
